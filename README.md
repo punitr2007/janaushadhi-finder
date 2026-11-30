@@ -77,6 +77,26 @@ Open: `http://127.0.0.1:5000`
 - `GET /api/states`
 - `GET /api/info`
 - `POST /api/ocr`
+- `POST /api/sync` (refreshes the medicine catalog from PMBI / SarkariYojana / PIB)
+
+### Sync Latest Medicine Data
+
+```bash
+python sync_medicines.py
+```
+
+Fetches the latest official Jan Aushadhi product basket from `pmbi.co.in`, enriches therapeutic categories from `sarkariyojana.com` (with `pib.gov.in` as tertiary fallback), preserves curated brand equivalents, and rebuilds the SQLite FTS5 database.
+
+## Deployment (Vercel)
+
+This project includes `vercel.json` and zero-config Flask detection (`app.py`):
+
+1. Push code to GitHub.
+2. Import the repository in **Vercel** (`New Project` → choose repo).
+3. Keep Framework Preset as **Flask** (or Other/Auto) and Root Directory as `.`.
+4. Deploy!
+
+> **Note on Vercel Serverless:** SQLite and runtime uploads automatically use `/tmp` (`VERCEL=1`). Medicine search, Kendra lookup, and live PMBI sync work in full; server-side Tesseract OCR requires the `tesseract-ocr` system binary (available locally or on Docker/Render).
 
 ## Deployment (Render)
 

@@ -12,9 +12,13 @@ MEDICINES_CSV = os.path.join(BASE_DIR, "data", "medicines.csv")
 KENDRAS_CSV = os.path.join(BASE_DIR, "data", "kendras.csv")
 
 
-def init_db():
-    os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
+def init_db(
+    db_path: str = DB_PATH,
+    medicines_csv: str = MEDICINES_CSV,
+    kendras_csv: str = KENDRAS_CSV,
+):
+    os.makedirs(os.path.dirname(db_path), exist_ok=True)
+    conn = sqlite3.connect(db_path)
     c = conn.cursor()
 
     # Enable WAL for better concurrency
@@ -76,7 +80,7 @@ def init_db():
 
     # ── Load medicines ───────────────────────────────────────────────────────
     loaded = 0
-    with open(MEDICINES_CSV, newline="", encoding="utf-8") as f:
+    with open(medicines_csv, newline="", encoding="utf-8") as f:
         reader = csv.DictReader(f)
         for row in reader:
             try:
@@ -111,7 +115,7 @@ def init_db():
 
     # ── Load kendras ─────────────────────────────────────────────────────────
     kloaded = 0
-    with open(KENDRAS_CSV, newline="", encoding="utf-8") as f:
+    with open(kendras_csv, newline="", encoding="utf-8") as f:
         reader = csv.DictReader(f)
         for row in reader:
             try:
@@ -138,7 +142,7 @@ def init_db():
     conn.commit()
     conn.close()
     print(f"  OK Loaded {kloaded} kendras")
-    print(f"\nDatabase ready at: {DB_PATH}")
+    print(f"\nDatabase ready at: {db_path}")
 
 
 if __name__ == "__main__":

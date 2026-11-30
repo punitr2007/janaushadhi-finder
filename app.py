@@ -3,8 +3,13 @@ Jan Aushadhi Generic Medicine Finder — Flask Backend
 """
 import os
 import io
+import re
+import json
 import math
+import shutil
 import sqlite3
+import tempfile
+import threading
 from datetime import datetime
 from flask import Flask, request, jsonify, render_template
 from PIL import Image
@@ -12,15 +17,35 @@ from rapidfuzz import fuzz, process
 
 # ── Config ────────────────────────────────────────────────────────────────────
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DB_PATH   = os.path.join(BASE_DIR, "db", "janaushadhi.db")
-UPLOAD_FOLDER = os.path.join(BASE_DIR, "static", "uploads")
+IS_VERCEL = bool(os.environ.get("VERCEL"))
+RUNTIME_DIR = os.path.join(tempfile.gettempdir(), "janaushadhi") if IS_VERCEL else BASE_DIR
+
+DB_PATH = os.path.join(RUNTIME_DIR, "janaushadhi.db") if IS_VERCEL else os.path.join(BASE_DIR, "db", "janaushadhi.db")
+RUNTIME_CSV_PATH = os.path.join(RUNTIME_DIR, "medicines.csv")
+BUNDLED_CSV_PATH = os.path.join(BASE_DIR, "data", "medicines.csv")
+RUNTIME_META_PATH = os.path.join(RUNTIME_DIR, "sync_meta.json")
+BUNDLED_META_PATH = os.path.join(BASE_DIR, "data", "sync_meta.json")
+UPLOAD_FOLDER = os.path.join(RUNTIME_DIR, "uploads") if IS_VERCEL else os.path.join(BASE_DIR, "static", "uploads")
 MAX_CONTENT_LENGTH = 16 * 1024 * 1024  # 16 MB
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = MAX_CONTENT_LENGTH
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 
-DATA_DATE = "July 2025"  # Update when refreshing the CSV
+DATA_DATE = "July 2025"  # Fallback if sync_meta.json is absent
+_sync_lock = threading.Lock()
+
+
+def get_sync_meta() -> dict:
+    """Return latest catalog sync metadata if available."""
+    for path in (RUNTIME_META_PATH, BUNDLED_META_PATH):
+        if os.path.exists(path):
+            try:
+                with open(path, encoding="utf-8") as f:
+                    return json.load(f)
+            except Exception:
+                pass
+    return {"data_date": DATA_DATE, "source": "Local CSV", "synced_at": None}
 
 
 def ensure_database():
@@ -28,7 +53,8 @@ def ensure_database():
     if os.path.exists(DB_PATH):
         return
     from setup_db import init_db
-    init_db()
+    med_csv = RUNTIME_CSV_PATH if (IS_VERCEL and os.path.exists(RUNTIME_CSV_PATH)) else BUNDLED_CSV_PATH
+    init_db(db_path=DB_PATH, medicines_csv=med_csv)
 
 
 ensure_database()
@@ -46,9 +72,16 @@ def medicine_row_to_dict(row) -> dict:
     brands = d.get("brand_equivalents", "") or ""
     d["brand_list"] = [b.strip() for b in brands.split(",") if b.strip()]
     # Compute estimated branded price (heuristic: ~8–20× the JA MRP)
-    mrp = d.get("mrp", 0) or 0
-    d["estimated_branded_price"] = round(mrp * 12, 2)
-    d["savings_pct"] = round((1 - mrp / max(d["estimated_branded_price"], 1)) * 100, 0)
+    mrp = float(d.get("mrp") or 0)
+    d["mrp"] = mrp
+    if mrp > 0:
+        d["estimated_branded_price"] = round(mrp * 12, 2)
+        d["savings_pct"] = round((1 - mrp / max(d["estimated_branded_price"], 1)) * 100, 0)
+        d["price_pending"] = False
+    else:
+        d["estimated_branded_price"] = 0.0
+        d["savings_pct"] = 0.0
+        d["price_pending"] = True
     return d
 
 
@@ -68,6 +101,14 @@ def _build_search_corpus(conn) -> list[dict]:
     return [medicine_row_to_dict(r) for r in rows]
 
 
+def _build_fts_query(query: str) -> str:
+    """Convert user search text into a safe SQLite FTS5 prefix query."""
+    tokens = re.findall(r"[A-Za-z0-9]+", query)
+    if not tokens:
+        return ""
+    return " ".join(f'"{tok}"*' for tok in tokens[:8])
+
+
 def fuzzy_search(query: str, top_n: int = 10) -> list[dict]:
     """
     Multi-field fuzzy search:
@@ -80,18 +121,23 @@ def fuzzy_search(query: str, top_n: int = 10) -> list[dict]:
 
     conn = get_db()
     try:
-        # Step 1: FTS5 candidate retrieval (broad)
-        fts_rows = conn.execute(
-            """
-            SELECT m.id, m.drug_code, m.product_name, m.salt_composition,
-                   m.dosage_form, m.unit_size, m.mrp, m.category, m.brand_equivalents
-            FROM medicines_fts f
-            JOIN medicines m ON m.id = f.rowid
-            WHERE medicines_fts MATCH ?
-            LIMIT 100
-            """,
-            (f"{query}*",)
-        ).fetchall()
+        fts_rows = []
+        fts_q = _build_fts_query(query)
+        if fts_q:
+            try:
+                fts_rows = conn.execute(
+                    """
+                    SELECT m.id, m.drug_code, m.product_name, m.salt_composition,
+                           m.dosage_form, m.unit_size, m.mrp, m.category, m.brand_equivalents
+                    FROM medicines_fts f
+                    JOIN medicines m ON m.id = f.rowid
+                    WHERE medicines_fts MATCH ?
+                    LIMIT 100
+                    """,
+                    (fts_q,)
+                ).fetchall()
+            except sqlite3.OperationalError:
+                fts_rows = []
 
         # Fall back to LIKE search if FTS finds nothing
         if not fts_rows:
@@ -104,9 +150,10 @@ def fuzzy_search(query: str, top_n: int = 10) -> list[dict]:
                 WHERE product_name LIKE ?
                    OR salt_composition LIKE ?
                    OR brand_equivalents LIKE ?
+                   OR drug_code = ?
                 LIMIT 100
                 """,
-                (like_q, like_q, like_q)
+                (like_q, like_q, like_q, query)
             ).fetchall()
 
         candidates = [medicine_row_to_dict(r) for r in fts_rows]
@@ -216,7 +263,8 @@ def find_kendras(pincode: str = "", state: str = "", limit: int = 15) -> list[di
 
 @app.route("/")
 def index():
-    return render_template("index.html", data_date=DATA_DATE)
+    meta = get_sync_meta()
+    return render_template("index.html", data_date=meta.get("data_date", DATA_DATE))
 
 
 @app.route("/api/search")
@@ -282,6 +330,14 @@ def api_ocr():
             "medicines": [],
         }), 500
 
+    tess_cmd = getattr(pytesseract.pytesseract, "tesseract_cmd", "tesseract") or "tesseract"
+    if not shutil.which(tess_cmd) and not os.path.exists(tess_cmd):
+        return jsonify({
+            "success": False,
+            "error": "Tesseract OCR engine binary is not installed on this server (serverless environments like Vercel do not include the tesseract binary). Medicine search, Kendra lookup, and PMBI sync remain fully available.",
+            "medicines": [],
+        }), 503
+
     if "file" not in request.files:
         return jsonify({"error": "No file uploaded"}), 400
 
@@ -312,6 +368,12 @@ def api_ocr():
         result["search_suggestions"] = suggestions
         return jsonify(result)
 
+    except pytesseract.TesseractNotFoundError:
+        return jsonify({
+            "success": False,
+            "error": "Tesseract OCR engine binary is not installed on this server (serverless environments like Vercel do not include the tesseract binary). Medicine search, Kendra lookup, and PMBI sync remain fully available.",
+            "medicines": [],
+        }), 503
     except Exception as e:
         return jsonify({"success": False, "error": str(e), "medicines": []}), 500
 
@@ -335,14 +397,40 @@ def api_info():
     try:
         med_count  = conn.execute("SELECT COUNT(*) FROM medicines").fetchone()[0]
         kend_count = conn.execute("SELECT COUNT(*) FROM kendras").fetchone()[0]
+        meta = get_sync_meta()
         return jsonify({
             "medicines":  med_count,
             "kendras":    kend_count,
-            "data_date":  DATA_DATE,
-            "version":    "1.0.0",
+            "data_date":  meta.get("data_date", DATA_DATE),
+            "source":     meta.get("source", "Local CSV"),
+            "synced_at":  meta.get("synced_at"),
+            "version":    "1.1.0",
         })
     finally:
         conn.close()
+
+
+@app.route("/api/sync", methods=["POST"])
+def api_sync():
+    """Fetch latest Jan Aushadhi medicine catalog from PMBI / SarkariYojana / PIB."""
+    if not _sync_lock.acquire(blocking=False):
+        return jsonify({"success": False, "error": "A catalog sync is already in progress."}), 409
+    try:
+        from sync_medicines import sync_catalog
+        if IS_VERCEL:
+            meta = sync_catalog(
+                rebuild_db=True,
+                out_csv=RUNTIME_CSV_PATH,
+                out_meta=RUNTIME_META_PATH,
+                out_db=DB_PATH,
+            )
+        else:
+            meta = sync_catalog(rebuild_db=True)
+        return jsonify({"success": True, **meta})
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
+    finally:
+        _sync_lock.release()
 
 
 if __name__ == "__main__":

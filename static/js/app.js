@@ -26,6 +26,7 @@ document.addEventListener('DOMContentLoaded', () => {
   initHeroSearch();
   initMainSearch();
   initQuickTags();
+  initSyncButton();
   initUploadZone();
   initScanBtn();
   initKendraFinder();
@@ -106,12 +107,13 @@ async function fetchAutocomplete(q, dropEl) {
       const item = document.createElement('div');
       item.className = 'ac-item';
       item.setAttribute('role', 'option');
+      const priceText = med.price_pending || !(med.mrp > 0) ? 'MRP Pending' : `₹${med.mrp}`;
       item.innerHTML = `
         <div>
           <div class="ac-name">${escHtml(med.product_name)}</div>
           <div class="ac-salt">${escHtml(med.salt_composition)}</div>
         </div>
-        <div class="ac-price">₹${med.mrp}</div>
+        <div class="ac-price">${priceText}</div>
       `;
       item.addEventListener('click', () => {
         dropEl.classList.remove('open');
@@ -151,6 +153,44 @@ function initQuickTags() {
       if (input) input.value = q;
       triggerSearch(q);
     });
+  });
+}
+
+function initSyncButton() {
+  const btn = $('#sync-catalog-btn');
+  const msg = $('#sync-status-msg');
+  if (!btn) return;
+
+  btn.addEventListener('click', async () => {
+    const icon = btn.querySelector('i');
+    const label = btn.querySelector('span');
+    btn.disabled = true;
+    if (icon) icon.classList.add('fa-spin');
+    if (label) label.textContent = 'Syncing PMBI…';
+    if (msg) {
+      msg.style.display = 'block';
+      msg.textContent = 'Fetching latest product basket from PMBI & SarkariYojana…';
+    }
+
+    try {
+      const res = await fetch('/api/sync', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Sync failed');
+      }
+      await fetchInfo();
+      const dateEl = $('#footer-data-date');
+      if (dateEl && data.data_date) dateEl.textContent = data.data_date;
+      if (msg) {
+        msg.textContent = `Synced ${data.count.toLocaleString('en-IN')} medicines (${data.source}) — updated ${data.data_date}.`;
+      }
+    } catch (err) {
+      if (msg) msg.textContent = `Sync error: ${err.message}`;
+    } finally {
+      btn.disabled = false;
+      if (icon) icon.classList.remove('fa-spin');
+      if (label) label.textContent = 'Sync Latest PMBI Data';
+    }
   });
 }
 
@@ -196,7 +236,13 @@ function renderMedicineCards(medicines, container) {
 
     const brands = (med.brand_list || []).slice(0, 4);
     const brandTags = brands.map(b => `<span class="brand-tag">${escHtml(b)}</span>`).join('');
-    const savingsPct = Math.min(med.savings_pct || 0, 100);
+    const isPending = med.price_pending || !(med.mrp > 0);
+    const savingsPct = isPending ? 0 : Math.min(med.savings_pct || 0, 100);
+    const jaPriceHtml = isPending ? 'MRP Pending' : `₹${med.mrp}`;
+    const brandPriceHtml = isPending ? 'Price under process' : `₹${med.estimated_branded_price} branded`;
+    const footerSaveHtml = isPending
+      ? '<i class="fa-solid fa-clock"></i> MRP under process at PMBI'
+      : `<i class="fa-solid fa-capsules"></i> Save ~${savingsPct}% over branded`;
 
     card.innerHTML = `
       <div class="card-header">
@@ -206,9 +252,9 @@ function renderMedicineCards(medicines, container) {
       <div class="card-name">${escHtml(med.product_name)}</div>
       <div class="card-salt">${escHtml(med.salt_composition)}</div>
       <div class="card-price-row">
-        <div class="card-ja-price">₹${med.mrp}</div>
+        <div class="card-ja-price">${jaPriceHtml}</div>
         <div class="card-unit-size">${escHtml(med.dosage_form || '')} · ${escHtml(String(med.unit_size || ''))}</div>
-        <div class="card-brand-price">₹${med.estimated_branded_price} branded</div>
+        <div class="card-brand-price">${brandPriceHtml}</div>
       </div>
       <div class="card-savings-bar">
         <div class="card-savings-fill" style="width:${savingsPct}%"></div>
@@ -216,7 +262,7 @@ function renderMedicineCards(medicines, container) {
       ${brandTags ? `<div class="card-brands">${brandTags}</div>` : ''}
       <div class="card-footer">
         <div class="card-form">
-          <i class="fa-solid fa-capsules"></i> Save ~${savingsPct}% over branded
+          ${footerSaveHtml}
         </div>
         <div class="card-view-btn">View Details →</div>
       </div>
@@ -528,18 +574,23 @@ function openMedicineModal(med) {
   $('#modal-category').textContent = med.category || 'Medicine';
   $('#modal-drug-name').textContent = med.product_name || '';
   $('#modal-salt').textContent = med.salt_composition || '';
-  $('#modal-ja-price').textContent = `₹${med.mrp}`;
-  $('#modal-brand-price').textContent = `₹${med.estimated_branded_price}`;
+  const isPending = med.price_pending || !(med.mrp > 0);
+  $('#modal-ja-price').textContent = isPending ? 'MRP Pending' : `₹${med.mrp}`;
+  $('#modal-brand-price').textContent = isPending ? '—' : `₹${med.estimated_branded_price}`;
   $('#modal-unit-size').textContent = med.unit_size ? `per pack of ${med.unit_size}` : '';
   $('#modal-form').textContent = med.dosage_form || '—';
   $('#modal-pack').textContent = med.unit_size || '—';
   $('#modal-code').textContent = med.drug_code || '—';
 
-  const savingsPct = Math.min(med.savings_pct || 0, 100);
+  const savingsPct = isPending ? 0 : Math.min(med.savings_pct || 0, 100);
   const fillEl = $('#modal-savings-fill');
   const labelEl = $('#modal-savings-label');
   if (fillEl) fillEl.style.width = `${savingsPct}%`;
-  if (labelEl) labelEl.textContent = `You save ~${savingsPct}% over branded price`;
+  if (labelEl) {
+    labelEl.textContent = isPending
+      ? 'MRP currently under process at PMBI'
+      : `You save ~${savingsPct}% over branded price`;
+  }
 
   // Brand chips
   const brandsEl = $('#modal-brands');

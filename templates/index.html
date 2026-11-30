@@ -180,13 +180,22 @@
 <!-- ── Medicine Search Section ────────────────────────────────────────────── -->
 <section class="section-panel" id="search-section" aria-labelledby="search-title">
   <div class="container">
-    <div class="panel-header">
-      <div class="panel-icon" aria-hidden="true"><i class="fa-solid fa-magnifying-glass-plus"></i></div>
-      <div>
-        <h2 id="search-title" class="panel-title">Search Generic Medicines</h2>
-        <p class="panel-sub">By brand name, salt/generic name, or drug category</p>
+    <div class="panel-header" style="justify-content:space-between;flex-wrap:wrap;gap:12px;">
+      <div style="display:flex;align-items:center;gap:16px;">
+        <div class="panel-icon" aria-hidden="true"><i class="fa-solid fa-magnifying-glass-plus"></i></div>
+        <div>
+          <h2 id="search-title" class="panel-title">Search Generic Medicines</h2>
+          <p class="panel-sub">By brand name, salt/generic name, or drug category</p>
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;gap:10px;">
+        <button id="sync-catalog-btn" class="btn-glass" type="button" title="Fetch latest medicine list & prices from PMBI" style="padding:8px 14px;font-size:0.85rem;">
+          <i class="fa-solid fa-rotate" aria-hidden="true"></i>
+          <span>Sync Latest PMBI Data</span>
+        </button>
       </div>
     </div>
+    <p id="sync-status-msg" style="display:none;font-size:0.85rem;margin:-10px 0 14px;color:var(--c-text-2);"></p>
 
     <div class="search-controls">
       <div class="search-input-wrap">
@@ -471,7 +480,7 @@
     </div>
   </div>
   <div class="footer-bottom">
-    <p>Data: PMBI Jan Aushadhi Product Basket &bull; Updated: {{ data_date }} &bull; 13,800+ Kendras across India</p>
+    <p>Data: PMBI Jan Aushadhi Product Basket &bull; Updated: <span id="footer-data-date">{{ data_date }}</span> &bull; 13,800+ Kendras across India</p>
   </div>
 </footer>
 
